@@ -132,6 +132,18 @@ open class MainActivity: FlutterActivity() {
                 for (sysPkg in systemJunk) {
                     try { dpm.setApplicationHidden(adminComponent, sysPkg, true) } catch (_: Exception) {}
                 }
+                                val googleCore = listOf(
+                    "com.google.android.gms",
+                    "com.google.android.gsf",
+                    "com.android.vending"
+                )
+                for (gPkg in googleCore) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            dpm.installExistingPackage(adminComponent, gPkg)
+                        }
+                    } catch (_: Exception) {}
+                }
             }
         } catch (_: Exception) {}
     }
