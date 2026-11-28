@@ -19,6 +19,8 @@ import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
@@ -26,24 +28,24 @@ class MainActivity : FlutterActivity() {
     private val REQ_PROVISION = 1001
     private var pendingProvisionResult: MethodChannel.Result? = null
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        savePassedAppsIfAny(intent)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        savePassedAppsIfAny(intent)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getStatus" -> {
-                    result.success(getSpaceStatus())
-                }
-                "createSpace" -> {
-                    startProvisioning(result)
-                }
-                "openSpaceApp" -> {
-                    result.success(openSelfInWorkProfile())
-                }
+                "getStatus" -> result.success(getSpaceStatus())
+                "createSpace" -> startProvisioning(result)
+                "openSpaceApp" -> result.success(openSelfInWorkProfile())
                 "getApps" -> {
-                    val onlySpace = call.argument<Boolean>("onlySpace") ?: false
                     Thread {
-                        val apps = loadAppsList(onlySpace)
+                        val apps = loadMergedAppsList()
                         runOnUiThread { result.success(apps) }
                     }.start()
                 }
@@ -64,6 +66,15 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+    private fun savePassedAppsIfAny(intent: Intent?) {
+        val passedJson = intent?.getStringExtra("personal_apps_json") ?: return
+        if (passedJson.isNotEmpty()) {
+            getSharedPreferences("space_cache", Context.MODE_PRIVATE)
+                .edit()
+                .putString("personal_apps_json", passedJson)
+                .apply()
+        }
+    }
 
     private fun getSpaceStatus(): Map<String, Any> {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -81,7 +92,7 @@ class MainActivity : FlutterActivity() {
     private fun startProvisioning(result: MethodChannel.Result) {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!dpm.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)) {
-            result.error("NOT_ALLOWED", "Устройство не поддерживает создание рабочего профиля или он уже существует", null)
+            result.error("NOT_ALLOWED", "Рабочий профиль уже создан или не поддерживается", null)
             return
         }
 
@@ -107,6 +118,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun collectPersonalAppsJson(): String {
+        val pm = packageManager
+        val arr = JSONArray()
+        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        for (app in apps) {
+            if (app.packageName == packageName) continue
+            val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isUpdatedSystem = (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+            if (isSystem && !isUpdatedSystem) continue
+            if (pm.getLaunchIntentForPackage(app.packageName) == null) continue
+
+            val obj = JSONObject()
+            obj.put("name", pm.getApplicationLabel(app)?.toString() ?: app.packageName)
+            obj.put("packageName", app.packageName)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
     private fun openSelfInWorkProfile(): Boolean {
         return try {
             val um = getSystemService(Context.USER_SERVICE) as UserManager
@@ -117,7 +147,7 @@ class MainActivity : FlutterActivity() {
             if (workUser != null) {
                 val activities = launcherApps.getActivityList(packageName, workUser)
                 if (activities.isNotEmpty()) {
-                    launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
+                    launcherApps.startMainActivity(activities.componentName, workUser, null, null)
                     return true
                 }
             }
@@ -126,13 +156,13 @@ class MainActivity : FlutterActivity() {
             false
         }
     }
-
-    private fun loadAppsList(onlySpace: Boolean): List<Map<String, Any>> {
+    private fun loadMergedAppsList(): List<Map<String, Any>> {
         val pm = packageManager
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
         val isInsideSpace = dpm.isProfileOwnerApp(packageName)
 
+        val spaceInstalled = mutableMapOf<String, ApplicationInfo>()
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.MATCH_DISABLED_COMPONENTS
         } else {
@@ -140,42 +170,55 @@ class MainActivity : FlutterActivity() {
             PackageManager.GET_UNINSTALLED_PACKAGES
         }
 
-        val allApps = pm.getInstalledApplications(flags)
-        val resultList = mutableListOf<Map<String, Any>>()
-
-        for (appInfo in allApps) {
-            if (appInfo.packageName == packageName) continue
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        for (info in pm.getInstalledApplications(flags)) {
+            if (info.packageName == packageName) continue
+            val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             if (isSystem) continue
-
-            val isInstalledInCurrentUser = (appInfo.flags and ApplicationInfo.FLAG_INSTALLED) != 0
-            val isHidden = if (isInsideSpace) {
-                try {
-                    dpm.isApplicationHidden(adminComponent, appInfo.packageName)
-                } catch (_: Exception) {
-                    false
-                }
-            } else {
-                false
-            }
-
-            if (onlySpace && !isInstalledInCurrentUser && !isHidden) continue
-
-            val label = pm.getApplicationLabel(appInfo)?.toString() ?: appInfo.packageName
-            val iconBase64 = drawableToBase64(pm.getApplicationIcon(appInfo))
-
-            resultList.add(
-                mapOf(
-                    "name" to label,
-                    "packageName" to appInfo.packageName,
-                    "installedInSpace" to (isInstalledInCurrentUser || isHidden),
-                    "isHidden" to isHidden,
-                    "icon" to iconBase64
-                )
-            )
+            spaceInstalled[info.packageName] = info
         }
 
-        return resultList.sortedBy { (it["name"] as String).lowercase() }
+        val allMap = mutableMapOf<String, MutableMap<String, Any>>()
+
+        for ((pkg, info) in spaceInstalled) {
+            val isInstalledHere = (info.flags and ApplicationInfo.FLAG_INSTALLED) != 0
+            val isHidden = if (isInsideSpace) {
+                try { dpm.isApplicationHidden(adminComponent, pkg) } catch (_: Exception) { false }
+            } else false
+
+            if (isInstalledHere || isHidden) {
+                allMap[pkg] = mutableMapOf(
+                    "name" to (pm.getApplicationLabel(info)?.toString() ?: pkg),
+                    "packageName" to pkg,
+                    "installedInSpace" to true,
+                    "isHidden" to isHidden,
+                    "icon" to drawableToBase64(pm.getApplicationIcon(info))
+                )
+            }
+        }
+
+        try {
+            val um = getSystemService(Context.USER_SERVICE) as UserManager
+            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            for (profile in um.userProfiles) {
+                for (activity in launcherApps.getActivityList(null, profile)) {
+                    val pkg = activity.applicationInfo.packageName
+                    if (pkg == packageName) continue
+                    val isSys = (activity.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    if (isSys) continue
+                    if (!allMap.containsKey(pkg)) {
+                        allMap[pkg] = mutableMapOf(
+                            "name" to activity.label.toString(),
+                            "packageName" to pkg,
+                            "installedInSpace" to false,
+                            "isHidden" to false,
+                            "icon" to drawableToBase64(activity.getIcon(0))
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return allMap.values.sortedBy { (it["name"] as String).lowercase() }
     }
 
     private fun installExistingPackageInSpace(pkg: String): Boolean {
