@@ -37,6 +37,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        unlockProfileRestrictions()
+
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -73,6 +75,20 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+        private fun unlockProfileRestrictions() {
+        try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isProfileOwnerApp(packageName)) {
+                val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+                }
+                dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_APPS)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun getSpaceStatus(): Map<String, Any> {
