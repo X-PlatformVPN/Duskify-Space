@@ -111,10 +111,11 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       final inside = status?['isInsideSpace'] == true;
       final hasProfile = status?['hasWorkProfile'] == true;
 
-      if (!inside && hasProfile && !_autoRedirected) {
-        _autoRedirected = true;
+      if (!inside && hasProfile) {
         await _openSpaceApp();
+        return;
       }
+
 
       List<AppItem> loadedApps = [];
       if (inside) {
@@ -210,6 +211,30 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     if (ok) {
       _showSnack(nextHidden ? '${app.name} скрыто из папки Work' : '${app.name} снова видно в папке Work');
       await _refreshAll();
+    }
+  }
+
+    Future _confirmWipeSpace() async {
+    final ok = await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF181624),
+        title: const Text('Удалить пространство?'),
+        content: const Text(
+          'Папка Work и все копии приложений внутри неё будут удалены. После этого вы сможете удалить само приложение Duskify Space.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await _channel.invokeMethod('wipeSpace');
     }
   }
 
@@ -338,6 +363,11 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Text('Без VPN', style: TextStyle(color: Color(0xFF00E676), fontSize: 12, fontWeight: FontWeight.w600)),
+              ),
+            IconButton(
+              tooltip: 'Удалить пространство',
+              icon: const Icon(Icons.power_settings_new, color: Colors.white54),
+              onPressed: _confirmWipeSpace,
             ),
           ],
         ),
