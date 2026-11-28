@@ -295,8 +295,8 @@ class MainActivity : FlutterActivity() {
                             session.fsync(output)
                         }
                     }
-                    val intent = Intent(this, MainActivity::class.java)
-                    val pendingIntent = PendingIntent.getActivity(
+                    val intent = Intent(this, InstallReceiver::class.java)
+                    val pendingIntent = PendingIntent.getBroadcast(
                         this,
                         sessionId,
                         intent,
