@@ -17,6 +17,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.UserHandle
 import android.os.UserManager
@@ -33,12 +34,17 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "online.skydpi.duskifyspace/space"
     private val REQ_PROVISION = 1001
     private val CLIP_MARKER = "DUSKIFY_APPS_SYNC:"
+    private val UNINSTALL_MARKER = "DUSKIFY_UNINSTALL:"
     private var pendingProvisionResult: MethodChannel.Result? = null
+
+    override fun onResume() {
+        super.onResume()
+        checkPendingPersonalUninstall()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         unlockProfileRestrictions()
-
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -63,6 +69,14 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(ok) }
                     }.start()
                 }
+                "uninstallOriginal" -> {
+                    val pkg = call.argument<String>("packageName") ?: ""
+                    result.success(triggerPersonalUninstall(pkg))
+                }
+                "uninstallFromSpace" -> {
+                    val pkg = call.argument<String>("packageName") ?: ""
+                    result.success(uninstallFromCurrentProfile(pkg))
+                }
                 "launchApp" -> {
                     val pkg = call.argument<String>("packageName") ?: ""
                     result.success(launchPackage(pkg))
@@ -77,7 +91,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-        private fun unlockProfileRestrictions() {
+    private fun unlockProfileRestrictions() {
         try {
             val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             if (dpm.isProfileOwnerApp(packageName)) {
@@ -87,10 +101,61 @@ class MainActivity : FlutterActivity() {
                     dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
                 }
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_APPS)
+                dpm.setPermittedInputMethods(adminComponent, null)
             }
         } catch (_: Exception) {}
     }
 
+    private fun checkPendingPersonalUninstall() {
+        try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            if (dpm.isProfileOwnerApp(packageName)) return
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString() ?: return
+            if (text.startsWith(UNINSTALL_MARKER)) {
+                val pkg = text.removePrefix(UNINSTALL_MARKER).trim()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                }
+                if (pkg.isNotEmpty()) {
+                    val del = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(del)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun triggerPersonalUninstall(pkg: String): Boolean {
+        return try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("duskify_del", UNINSTALL_MARKER + pkg))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val cpa = getSystemService(CrossProfileApps::class.java)
+                val personalUser = cpa?.targetUserProfiles?.firstOrNull()
+                if (cpa != null && personalUser != null) {
+                    cpa.startMainActivity(componentName, personalUser)
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun uninstallFromCurrentProfile(pkg: String): Boolean {
+        return try {
+            val del = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(del)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
     private fun getSpaceStatus(): Map<String, Any> {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val um = getSystemService(Context.USER_SERVICE) as UserManager
@@ -107,7 +172,7 @@ class MainActivity : FlutterActivity() {
     private fun startProvisioning(result: MethodChannel.Result) {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!dpm.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)) {
-            result.error("NOT_ALLOWED", "Изолированная папка уже создана или не поддерживается", null)
+            result.error("NOT_ALLOWED", "Пространство уже создано или не поддерживается", null)
             return
         }
 
@@ -132,6 +197,7 @@ class MainActivity : FlutterActivity() {
             pendingProvisionResult = null
         }
     }
+
     private fun collectPersonalAppsJson(): String {
         val pm = packageManager
         val arr = JSONArray()
@@ -285,7 +351,6 @@ class MainActivity : FlutterActivity() {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
 
-        // 1. Пробуем нативное клонирование (работает на AOSP / Pixel / части Samsung)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 if (dpm.installExistingPackage(adminComponent, pkg)) {
@@ -294,7 +359,6 @@ class MainActivity : FlutterActivity() {
             } catch (_: Exception) {}
         }
 
-        // 2. Универсальный способ для Huawei / Xiaomi / Android 11+: установка из APK в кэше системы
         val apkPath = getCachedApkPath(pkg)
         if (apkPath.isNotEmpty()) {
             val apkFile = File(apkPath)
