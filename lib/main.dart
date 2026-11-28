@@ -210,7 +210,6 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
           _movingAppName = null;
           _appFolderMap[pkg] = targetFolder;
           await _saveFoldersState();
-          await _channel.invokeMethod('setAppHidden', {'packageName': pkg, 'hidden': true});
           setState(() {
             _tabIndex = 0;
             _openedFolderId = targetFolder;
@@ -367,9 +366,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
 
   Future<void> _showCreateFolderDialog() async {
     final nameCtrl = TextEditingController();
-    String selectedCat = 'Банки';
     int selectedColor = 0xFF7B61FF;
-    final categories = ['Банки', 'Работа', 'Соцсети', 'Покупки', 'Личное', 'Другое'];
     final colors = [0xFF7B61FF, 0xFF00E676, 0xFF29B6F6, 0xFFFF7043, 0xFFEC407A, 0xFFFFCA28];
 
     final created = await showDialog<bool>(
@@ -378,54 +375,37 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
         builder: (ctx, setModalState) => AlertDialog(
           backgroundColor: const Color(0xFF181624),
           title: const Text('Новая папка'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: InputDecoration(
-                    hintText: 'Название папки (например: Сбер и Тинькофф)',
-                    filled: true,
-                    fillColor: const Color(0xFF0E0D15),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: 'Например: Банки, Работа, Личное',
+                  filled: true,
+                  fillColor: const Color(0xFF0E0D15),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                 ),
-                const SizedBox(height: 16),
-                const Text('Категория:', style: TextStyle(fontSize: 13, color: Colors.white70)),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: categories.map((cat) {
-                    final isSel = selectedCat == cat;
-                    return ChoiceChip(
-                      label: Text(cat),
-                      selected: isSel,
-                      selectedColor: Color(selectedColor),
-                      onSelected: (_) => setModalState(() => selectedCat = cat),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-                const Text('Цвет папки:', style: TextStyle(fontSize: 13, color: Colors.white70)),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: colors.map((c) {
-                    return GestureDetector(
-                      onTap: () => setModalState(() => selectedColor = c),
-                      child: CircleAvatar(
-                        radius: 16,
-                        backgroundColor: Color(c),
-                        child: selectedColor == c ? const Icon(Icons.check, size: 16, color: Colors.white) : null,
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 16),
+              const Text('Цвет папки:', style: TextStyle(fontSize: 13, color: Colors.white70)),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: colors.map((c) {
+                  return GestureDetector(
+                    onTap: () => setModalState(() => selectedColor = c),
+                    child: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Color(c),
+                      child: selectedColor == c ? const Icon(Icons.check, size: 16, color: Colors.white) : null,
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
@@ -443,7 +423,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       final newFolder = SpaceFolder(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         name: nameCtrl.text.trim(),
-        category: selectedCat,
+        category: '',
         colorValue: selectedColor,
       );
       setState(() {
