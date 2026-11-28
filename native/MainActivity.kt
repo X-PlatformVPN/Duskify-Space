@@ -112,6 +112,26 @@ class MainActivity : FlutterActivity() {
                 }
                 dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_APPS)
                 dpm.setPermittedInputMethods(adminComponent, null)
+                packageManager.setComponentEnabledSetting(
+                    ComponentName(this, MainActivity::class.java),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                val systemJunk = listOf(
+                    "com.android.contacts",
+                    "com.huawei.contacts",
+                    "com.hihonor.contacts",
+                    "com.android.documentsui",
+                    "com.google.android.documentsui",
+                    "com.huawei.android.thememanager",
+                    "com.hihonor.android.thememanager",
+                    "com.android.gallery3d",
+                    "com.huawei.photos",
+                    "com.hihonor.photos"
+                )
+                for (sysPkg in systemJunk) {
+                    try { dpm.setApplicationHidden(adminComponent, sysPkg, true) } catch (_: Exception) {}
+                }
             }
         } catch (_: Exception) {}
     }
@@ -287,11 +307,12 @@ class MainActivity : FlutterActivity() {
             }
             Thread.sleep(120)
 
+            val bridgeComponent = ComponentName(this, SpaceBridgeActivity::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val cpa = getSystemService(CrossProfileApps::class.java)
                 val targetUser = cpa?.targetUserProfiles?.firstOrNull()
                 if (cpa != null && targetUser != null) {
-                    cpa.startMainActivity(componentName, targetUser)
+                    cpa.startMainActivity(bridgeComponent, targetUser)
                     return true
                 }
             }
@@ -302,11 +323,8 @@ class MainActivity : FlutterActivity() {
             val workUser: UserHandle? = um.userProfiles.firstOrNull { it != currentUser }
 
             if (workUser != null) {
-                val activities = launcherApps.getActivityList(packageName, workUser)
-                if (activities.isNotEmpty()) {
-                    launcherApps.startMainActivity(activities.first().componentName, workUser, null, null)
-                    return true
-                }
+                launcherApps.startMainActivity(bridgeComponent, workUser, null, null)
+                return true
             }
             false
         } catch (_: Exception) {
