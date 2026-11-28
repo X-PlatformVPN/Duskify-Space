@@ -34,6 +34,8 @@ jobs:
           sed -i 's/org\.jetbrains\.kotlin\.android" version "[^"]*"/org.jetbrains.kotlin.android" version "2.1.0"/g' android/settings.gradle* || true
 
           flutter pub get
+          dart run flutter_launcher_icons
+
 
       - name: Configure Managed Profile Manifest & Release Signing
         run: |
