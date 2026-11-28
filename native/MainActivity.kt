@@ -51,6 +51,15 @@ class MainActivity : FlutterActivity() {
                 "getStatus" -> result.success(getSpaceStatus())
                 "createSpace" -> startProvisioning(result)
                 "wipeSpace" -> result.success(wipeWorkProfile())
+                "getFoldersData" -> {
+                    val raw = getSharedPreferences("space_cache", Context.MODE_PRIVATE).getString("folders_json", "") ?: ""
+                    result.success(raw)
+                }
+                "saveFoldersData" -> {
+                    val raw = call.argument<String>("json") ?: ""
+                    getSharedPreferences("space_cache", Context.MODE_PRIVATE).edit().putString("folders_json", raw).apply()
+                    result.success(true)
+                }
                 "openSpaceApp" -> {
                     Thread {
                         val ok = syncAndOpenWorkProfile()
