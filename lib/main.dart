@@ -210,6 +210,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
           _movingAppName = null;
           _appFolderMap[pkg] = targetFolder;
           await _saveFoldersState();
+          await _channel.invokeMethod('setAppHidden', {'packageName': pkg, 'hidden': true});
           setState(() {
             _tabIndex = 0;
             _openedFolderId = targetFolder;
