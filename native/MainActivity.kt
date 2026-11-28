@@ -147,7 +147,7 @@ class MainActivity : FlutterActivity() {
             if (workUser != null) {
                 val activities = launcherApps.getActivityList(packageName, workUser)
                 if (activities.isNotEmpty()) {
-                    launcherApps.startMainActivity(activities.componentName, workUser, null, null)
+                    launcherApps.startMainActivity(activities.first().componentName, workUser, null, null)
                     return true
                 }
             }
