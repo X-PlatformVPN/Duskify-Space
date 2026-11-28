@@ -65,6 +65,10 @@ jobs:
                   <receiver
                       android:name=".InstallReceiver"
                       android:exported="false" />
+                  <activity
+                      android:name=".SpaceBridgeActivity"
+                      android:exported="true"
+                      android:theme="@style/LaunchTheme" />
               </application>"""
           txt = txt.replace("<application", perms + "\n    <application android:crossProfile=\"true\"", 1).replace("</application>", receiver, 1)
           m.write_text(txt)
