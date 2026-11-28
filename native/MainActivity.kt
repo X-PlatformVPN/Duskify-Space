@@ -50,6 +50,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getStatus" -> result.success(getSpaceStatus())
                 "createSpace" -> startProvisioning(result)
+                "wipeSpace" -> result.success(wipeWorkProfile())
                 "openSpaceApp" -> {
                     Thread {
                         val ok = syncAndOpenWorkProfile()
@@ -106,23 +107,40 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun checkPendingPersonalUninstall() {
-        try {
+        private fun wipeWorkProfile(): Boolean {
+        return try {
             val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            if (dpm.isProfileOwnerApp(packageName)) return
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString() ?: return
-            if (text.startsWith(UNINSTALL_MARKER)) {
-                val pkg = text.removePrefix(UNINSTALL_MARKER).trim()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    clipboard.clearPrimaryClip()
-                }
-                if (pkg.isNotEmpty()) {
-                    uninstallFromCurrentProfile(pkg)
-                }
+            if (dpm.isProfileOwnerApp(packageName)) {
+                dpm.wipeData(0)
+                true
+            } else {
+                false
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            false
+        }
     }
+
+    private fun checkPendingPersonalUninstall() {
+        window?.decorView?.postDelayed({
+            try {
+                val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                if (dpm.isProfileOwnerApp(packageName)) return@postDelayed
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString() ?: return@postDelayed
+                if (text.startsWith(UNINSTALL_MARKER)) {
+                    val pkg = text.removePrefix(UNINSTALL_MARKER).trim()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        clipboard.clearPrimaryClip()
+                    }
+                    if (pkg.isNotEmpty()) {
+                        uninstallFromCurrentProfile(pkg)
+                    }
+                }
+            } catch (_: Exception) {}
+        }, 450)
+    }
+
 
     private fun triggerPersonalUninstall(pkg: String): Boolean {
         return try {
