@@ -53,7 +53,6 @@ jobs:
           """
           receiver = """        <receiver
                       android:name=".SpaceDeviceAdminReceiver"
-                      android:description="Изолированное пространство Duskify Space"
                       android:label="Duskify Space"
                       android:permission="android.permission.BIND_DEVICE_ADMIN"
                       android:exported="true">
