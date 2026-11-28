@@ -1,26 +1,19 @@
-package online.skydpi.duskifyspace
+name: duskify_space
+description: Duskify Space - изолированное пространство для банковских приложений
+publish_to: 'none'
+version: 1.0.0+1
 
-import android.app.admin.DeviceAdminReceiver
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
+environment:
+  sdk: '>=3.0.0 <4.0.0'
 
-class SpaceDeviceAdminReceiver : DeviceAdminReceiver() {
+dependencies:
+  flutter:
+    sdk: flutter
 
-    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val adminComponent = ComponentName(context, SpaceDeviceAdminReceiver::class.java)
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
 
-        // Активируем созданный рабочий профиль и задаём ему имя
-        dpm.setProfileName(adminComponent, "Duskify Space")
-        dpm.setProfileEnabled(adminComponent)
-
-        // Возвращаемся в главный интерфейс Duskify Space
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        launchIntent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (launchIntent != null) {
-            context.startActivity(launchIntent)
-        }
-    }
-}
+flutter:
+  uses-material-design: true
