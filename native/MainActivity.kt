@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.UserHandle
 import android.os.UserManager
@@ -19,8 +20,6 @@ import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
@@ -28,15 +27,8 @@ class MainActivity : FlutterActivity() {
     private val REQ_PROVISION = 1001
     private var pendingProvisionResult: MethodChannel.Result? = null
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        savePassedAppsIfAny(intent)
-    }
-
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        savePassedAppsIfAny(intent)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -64,15 +56,6 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
-        }
-    }
-    private fun savePassedAppsIfAny(intent: Intent?) {
-        val passedJson = intent?.getStringExtra("personal_apps_json") ?: return
-        if (passedJson.isNotEmpty()) {
-            getSharedPreferences("space_cache", Context.MODE_PRIVATE)
-                .edit()
-                .putString("personal_apps_json", passedJson)
-                .apply()
         }
     }
 
@@ -117,26 +100,6 @@ class MainActivity : FlutterActivity() {
             pendingProvisionResult = null
         }
     }
-
-    private fun collectPersonalAppsJson(): String {
-        val pm = packageManager
-        val arr = JSONArray()
-        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-        for (app in apps) {
-            if (app.packageName == packageName) continue
-            val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val isUpdatedSystem = (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            if (isSystem && !isUpdatedSystem) continue
-            if (pm.getLaunchIntentForPackage(app.packageName) == null) continue
-
-            val obj = JSONObject()
-            obj.put("name", pm.getApplicationLabel(app)?.toString() ?: app.packageName)
-            obj.put("packageName", app.packageName)
-            arr.put(obj)
-        }
-        return arr.toString()
-    }
-
     private fun openSelfInWorkProfile(): Boolean {
         return try {
             val um = getSystemService(Context.USER_SERVICE) as UserManager
@@ -148,6 +111,7 @@ class MainActivity : FlutterActivity() {
                 val activities = launcherApps.getActivityList(packageName, workUser)
                 if (activities.isNotEmpty()) {
                     launcherApps.startMainActivity(activities.first().componentName, workUser, null, null)
+                    finish()
                     return true
                 }
             }
@@ -156,13 +120,15 @@ class MainActivity : FlutterActivity() {
             false
         }
     }
+
     private fun loadMergedAppsList(): List<Map<String, Any>> {
         val pm = packageManager
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
         val isInsideSpace = dpm.isProfileOwnerApp(packageName)
 
-        val spaceInstalled = mutableMapOf<String, ApplicationInfo>()
+        val allMap = mutableMapOf<String, MutableMap<String, Any>>()
+
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.MATCH_DISABLED_COMPONENTS
         } else {
@@ -174,21 +140,16 @@ class MainActivity : FlutterActivity() {
             if (info.packageName == packageName) continue
             val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             if (isSystem) continue
-            spaceInstalled[info.packageName] = info
-        }
 
-        val allMap = mutableMapOf<String, MutableMap<String, Any>>()
-
-        for ((pkg, info) in spaceInstalled) {
             val isInstalledHere = (info.flags and ApplicationInfo.FLAG_INSTALLED) != 0
             val isHidden = if (isInsideSpace) {
-                try { dpm.isApplicationHidden(adminComponent, pkg) } catch (_: Exception) { false }
+                try { dpm.isApplicationHidden(adminComponent, info.packageName) } catch (_: Exception) { false }
             } else false
 
             if (isInstalledHere || isHidden) {
-                allMap[pkg] = mutableMapOf(
-                    "name" to (pm.getApplicationLabel(info)?.toString() ?: pkg),
-                    "packageName" to pkg,
+                allMap[info.packageName] = mutableMapOf(
+                    "name" to (pm.getApplicationLabel(info)?.toString() ?: info.packageName),
+                    "packageName" to info.packageName,
                     "installedInSpace" to true,
                     "isHidden" to isHidden,
                     "icon" to drawableToBase64(pm.getApplicationIcon(info))
@@ -196,22 +157,22 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // Читаем список приложений напрямую из личного профиля через ContentProvider (user 0)
         try {
-            val um = getSystemService(Context.USER_SERVICE) as UserManager
-            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-            for (profile in um.userProfiles) {
-                for (activity in launcherApps.getActivityList(null, profile)) {
-                    val pkg = activity.applicationInfo.packageName
-                    if (pkg == packageName) continue
-                    val isSys = (activity.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                    if (isSys) continue
+            val personalUri = Uri.parse("content://0@online.skydpi.duskifyspace.provider/apps")
+            contentResolver.query(personalUri, null, null, null, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                val pkgIdx = cursor.getColumnIndex("packageName")
+                val iconIdx = cursor.getColumnIndex("icon")
+                while (cursor.moveToNext()) {
+                    val pkg = cursor.getString(pkgIdx)
                     if (!allMap.containsKey(pkg)) {
                         allMap[pkg] = mutableMapOf(
-                            "name" to activity.label.toString(),
+                            "name" to cursor.getString(nameIdx),
                             "packageName" to pkg,
                             "installedInSpace" to false,
                             "isHidden" to false,
-                            "icon" to drawableToBase64(activity.getIcon(0))
+                            "icon" to cursor.getString(iconIdx)
                         )
                     }
                 }
