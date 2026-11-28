@@ -1,6 +1,7 @@
 package online.skydpi.duskifyspace
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.CrossProfileApps
 import android.content.pm.LauncherApps
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -25,6 +27,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "online.skydpi.duskifyspace/space"
@@ -39,7 +42,12 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getStatus" -> result.success(getSpaceStatus())
                 "createSpace" -> startProvisioning(result)
-                "openSpaceApp" -> result.success(syncAndOpenWorkProfile())
+                "openSpaceApp" -> {
+                    Thread {
+                        val ok = syncAndOpenWorkProfile()
+                        runOnUiThread { result.success(ok) }
+                    }.start()
+                }
                 "getApps" -> {
                     Thread {
                         val apps = loadMergedAppsList()
@@ -48,7 +56,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "installInSpace" -> {
                     val pkg = call.argument<String>("packageName") ?: ""
-                    result.success(installExistingPackageInSpace(pkg))
+                    Thread {
+                        val ok = installPackageInSpace(pkg)
+                        runOnUiThread { result.success(ok) }
+                    }.start()
                 }
                 "launchApp" -> {
                     val pkg = call.argument<String>("packageName") ?: ""
@@ -80,7 +91,7 @@ class MainActivity : FlutterActivity() {
     private fun startProvisioning(result: MethodChannel.Result) {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!dpm.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)) {
-            result.error("NOT_ALLOWED", "Рабочий профиль уже создан или не поддерживается", null)
+            result.error("NOT_ALLOWED", "Изолированная папка уже создана или не поддерживается", null)
             return
         }
 
@@ -118,6 +129,8 @@ class MainActivity : FlutterActivity() {
             val obj = JSONObject()
             obj.put("name", pm.getApplicationLabel(app)?.toString() ?: app.packageName)
             obj.put("packageName", app.packageName)
+            obj.put("apkPath", app.sourceDir ?: "")
+            obj.put("icon", drawableToBase64(pm.getApplicationIcon(app), 48))
             arr.put(obj)
         }
         return arr.toString()
@@ -125,8 +138,12 @@ class MainActivity : FlutterActivity() {
 
     private fun syncAndOpenWorkProfile(): Boolean {
         return try {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("duskify_sync", CLIP_MARKER + collectPersonalAppsJson()))
+            val payload = CLIP_MARKER + collectPersonalAppsJson()
+            runOnUiThread {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("duskify_sync", payload))
+            }
+            Thread.sleep(120)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val cpa = getSystemService(CrossProfileApps::class.java)
@@ -205,7 +222,7 @@ class MainActivity : FlutterActivity() {
                     "packageName" to info.packageName,
                     "installedInSpace" to true,
                     "isHidden" to isHidden,
-                    "icon" to drawableToBase64(pm.getApplicationIcon(info))
+                    "icon" to drawableToBase64(pm.getApplicationIcon(info), 64)
                 )
             }
         }
@@ -223,7 +240,7 @@ class MainActivity : FlutterActivity() {
                             "packageName" to pkg,
                             "installedInSpace" to false,
                             "isHidden" to false,
-                            "icon" to ""
+                            "icon" to obj.optString("icon", "")
                         )
                     }
                 }
@@ -233,15 +250,67 @@ class MainActivity : FlutterActivity() {
         return allMap.values.sortedBy { (it["name"] as String).lowercase() }
     }
 
-    private fun installExistingPackageInSpace(pkg: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+    private fun getCachedApkPath(pkg: String): String {
+        val cached = getSharedPreferences("space_cache", Context.MODE_PRIVATE).getString("apps_json", "") ?: ""
+        if (cached.isEmpty()) return ""
         return try {
-            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
-            dpm.installExistingPackage(adminComponent, pkg)
-        } catch (_: Exception) {
-            false
+            val arr = JSONArray(cached)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                if (obj.getString("packageName") == pkg) {
+                    return obj.optString("apkPath", "")
+                }
+            }
+            ""
+        } catch (_: Exception) { "" }
+    }
+
+    private fun installPackageInSpace(pkg: String): Boolean {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
+
+        // 1. Пробуем нативное клонирование (работает на AOSP / Pixel / части Samsung)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                if (dpm.installExistingPackage(adminComponent, pkg)) {
+                    return true
+                }
+            } catch (_: Exception) {}
         }
+
+        // 2. Универсальный способ для Huawei / Xiaomi / Android 11+: установка из APK в кэше системы
+        val apkPath = getCachedApkPath(pkg)
+        if (apkPath.isNotEmpty()) {
+            val apkFile = File(apkPath)
+            if (apkFile.exists() && apkFile.canRead()) {
+                return try {
+                    val installer = packageManager.packageInstaller
+                    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                    params.setAppPackageName(pkg)
+                    val sessionId = installer.createSession(params)
+                    val session = installer.openSession(sessionId)
+                    apkFile.inputStream().use { input ->
+                        session.openWrite("base.apk", 0, apkFile.length()).use { output ->
+                            input.copyTo(output)
+                            session.fsync(output)
+                        }
+                    }
+                    val intent = Intent(this, MainActivity::class.java)
+                    val pendingIntent = PendingIntent.getActivity(
+                        this,
+                        sessionId,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    )
+                    session.commit(pendingIntent.intentSender)
+                    session.close()
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        return false
     }
 
     private fun launchPackage(pkg: String): Boolean {
@@ -269,8 +338,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun drawableToBase64(drawable: Drawable): String {
-        val size = 72
+    private fun drawableToBase64(drawable: Drawable, size: Int = 56): String {
         val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
             Bitmap.createScaledBitmap(drawable.bitmap, size, size, true)
         } else {
@@ -281,7 +349,7 @@ class MainActivity : FlutterActivity() {
             bmp
         }
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
+        bitmap.compress(Bitmap.CompressFormat.PNG, 75, out)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }
