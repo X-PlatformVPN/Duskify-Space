@@ -183,7 +183,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(msg),
+        content: Text(msg, style: const TextStyle(color: Colors.white)),
         backgroundColor: const Color(0xFF252236),
         behavior: SnackBarBehavior.floating,
       ),
