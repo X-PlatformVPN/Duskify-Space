@@ -1,1 +1,99 @@
+name: Build Duskify Space
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.4'
+          cache: true
+
+      - name: Generate Android Platform for Duskify Space
+        run: |
+          flutter create --platforms=android . --org online.skydpi --project-name duskify_space
+          sed -i 's/online\.skydpi\.duskify_space/online.skydpi.duskifyspace/g' android/app/build.gradle* android/app/src/main/AndroidManifest.xml || true
+          rm -rf android/app/src/main/kotlin/online/skydpi/duskify_space
+          mkdir -p android/app/src/main/kotlin/online/skydpi/duskifyspace android/app/src/main/res/xml
+          cp native/*.kt android/app/src/main/kotlin/online/skydpi/duskifyspace/
+          sed -i 's/android:label="duskify_space"/android:label="Duskify Space"/g' android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = .*/minSdk = 24/g' android/app/build.gradle* || true
+          sed -i 's/minSdkVersion .*/minSdkVersion 24/g' android/app/build.gradle* || true
+          sed -i 's/8\.1\.0/8.6.0/g' android/settings.gradle* android/build.gradle* || true
+          sed -i 's/gradle-8\.3-all\.zip/gradle-8.7-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties || true
+          sed -i 's/org\.jetbrains\.kotlin\.android" version "[^"]*"/org.jetbrains.kotlin.android" version "2.1.0"/g' android/settings.gradle* || true
+
+          flutter pub get
+
+      - name: Configure Managed Profile Manifest & Release Signing
+        run: |
+          cat << 'EOF' > android/app/src/main/res/xml/device_admin.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <device-admin xmlns:android="http://android.com">
+              <uses-policies />
+          </device-admin>
+          EOF
+
+          python3 -c '
+          import pathlib
+          m = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          txt = m.read_text()
+          perms = """    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+          """
+          receiver = """        <receiver
+                      android:name=".SpaceDeviceAdminReceiver"
+                      android:description="@string/app_name"
+                      android:label="Duskify Space"
+                      android:permission="android.permission.BIND_DEVICE_ADMIN"
+                      android:exported="true">
+                      <meta-data
+                          android:name="android.app.device_admin"
+                          android:resource="@xml/device_admin" />
+                      <intent-filter>
+                          <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                          <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+                      </intent-filter>
+                  </receiver>
+              </application>"""
+          txt = txt.replace("<application", perms + "\n    <application", 1).replace("</application>", receiver, 1)
+          m.write_text(txt)
+          '
+
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/xplatform-release.jks
+          python3 -c '
+          import pathlib
+          for name in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
+              p = pathlib.Path(name)
+              if p.exists():
+                  txt = p.read_text()
+                  if "kts" in name:
+                      sign = "    signingConfigs {\n        create(\"release\") {\n            storeFile = file(\"xplatform-release.jks\")\n            storePassword = \"XPlatform2026!\"\n            keyAlias = \"xplatform\"\n            keyPassword = \"XPlatform2026!\"\n        }\n    }\n    buildTypes {"
+                      txt = txt.replace("    buildTypes {", sign, 1).replace("signingConfigs.getByName(\"debug\")", "signingConfigs.getByName(\"release\")")
+                  else:
+                      sign = "    signingConfigs {\n        release {\n            storeFile file(\"xplatform-release.jks\")\n            storePassword \"XPlatform2026!\"\n            keyAlias \"xplatform\"\n            keyPassword \"XPlatform2026!\"\n        }\n    }\n    buildTypes {"
+                      txt = txt.replace("    buildTypes {", sign, 1).replace("signingConfigs.debug", "signingConfigs.release")
+                  p.write_text(txt)
+          '
+
+      - name: Build Signed Release APK
+        run: |
+          flutter build apk --release --no-shrink --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk Duskify-Space.apk
+
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Duskify-Space
+          path: Duskify-Space.apk
 
