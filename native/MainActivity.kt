@@ -118,10 +118,7 @@ class MainActivity : FlutterActivity() {
                     clipboard.clearPrimaryClip()
                 }
                 if (pkg.isNotEmpty()) {
-                    val del = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(del)
+                    uninstallFromCurrentProfile(pkg)
                 }
             }
         } catch (_: Exception) {}
@@ -147,13 +144,25 @@ class MainActivity : FlutterActivity() {
 
     private fun uninstallFromCurrentProfile(pkg: String): Boolean {
         return try {
-            val del = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(del)
+            val intent = Intent(this, InstallReceiver::class.java)
+            val pendingIntent = PendingIntent.getBroadcast(
+                this,
+                pkg.hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            packageManager.packageInstaller.uninstall(pkg, pendingIntent.intentSender)
             true
         } catch (_: Exception) {
-            false
+            try {
+                val del = Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:$pkg")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(del)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
     private fun getSpaceStatus(): Map<String, Any> {
