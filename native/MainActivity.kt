@@ -107,11 +107,34 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
-        private fun wipeWorkProfile(): Boolean {
+    private fun wipeWorkProfile(): Boolean {
         return try {
             val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             if (dpm.isProfileOwnerApp(packageName)) {
-                dpm.wipeData(0)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        dpm.wipeData(DevicePolicyManager.WIPE_SILENTLY)
+                    } else {
+                        dpm.wipeData(0)
+                    }
+                } catch (_: Exception) {
+                    try {
+                        dpm.wipeData(0)
+                    } catch (_: Exception) {}
+                }
+
+                // Резервный переход в настройки профилей для Honor/Huawei, если система не удалила профиль автоматически
+                window?.decorView?.postDelayed({
+                    try {
+                        val um = getSystemService(Context.USER_SERVICE) as UserManager
+                        if (um.userProfiles.size > 1) {
+                            val intent = Intent(android.provider.Settings.ACTION_SYNC_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                    } catch (_: Exception) {}
+                }, 600)
                 true
             } else {
                 false
@@ -120,6 +143,7 @@ class MainActivity : FlutterActivity() {
             false
         }
     }
+
 
     private fun checkPendingPersonalUninstall() {
         window?.decorView?.postDelayed({
