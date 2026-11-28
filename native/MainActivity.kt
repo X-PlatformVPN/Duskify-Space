@@ -2,17 +2,21 @@ package online.skydpi.duskifyspace
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.CrossProfileApps
+import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.UserHandle
 import android.os.UserManager
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
@@ -24,20 +28,12 @@ import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "online.skydpi.duskifyspace/space"
-    private val ACTION_SYNC_APPS = "online.skydpi.duskifyspace.SYNC_APPS"
     private val REQ_PROVISION = 1001
+    private val CLIP_MARKER = "DUSKIFY_APPS_SYNC:"
     private var pendingProvisionResult: MethodChannel.Result? = null
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        saveIncomingApps(intent)
-    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        ensureCrossProfileFilter()
-        saveIncomingApps(intent)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -68,30 +64,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun ensureCrossProfileFilter() {
-        try {
-            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            if (dpm.isProfileOwnerApp(packageName)) {
-                val admin = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
-                val filter = IntentFilter(ACTION_SYNC_APPS)
-                dpm.addCrossProfileIntentFilter(
-                    admin,
-                    filter,
-                    DevicePolicyManager.FLAG_MANAGED_CAN_ACCESS_PARENT or DevicePolicyManager.FLAG_PARENT_CAN_ACCESS_MANAGED
-                )
-            }
-        } catch (_: Exception) {}
-    }
-
-    private fun saveIncomingApps(intent: Intent?) {
-        val json = intent?.getStringExtra("apps_json") ?: return
-        if (json.isNotEmpty()) {
-            getSharedPreferences("space_cache", Context.MODE_PRIVATE)
-                .edit()
-                .putString("apps_json", json)
-                .apply()
-        }
-    }
     private fun getSpaceStatus(): Map<String, Any> {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val um = getSystemService(Context.USER_SERVICE) as UserManager
@@ -133,7 +105,6 @@ class MainActivity : FlutterActivity() {
             pendingProvisionResult = null
         }
     }
-
     private fun collectPersonalAppsJson(): String {
         val pm = packageManager
         val arr = JSONArray()
@@ -154,19 +125,56 @@ class MainActivity : FlutterActivity() {
 
     private fun syncAndOpenWorkProfile(): Boolean {
         return try {
-            val syncIntent = Intent(ACTION_SYNC_APPS).apply {
-                putExtra("apps_json", collectPersonalAppsJson())
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("duskify_sync", CLIP_MARKER + collectPersonalAppsJson()))
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val cpa = getSystemService(CrossProfileApps::class.java)
+                val targetUser = cpa?.targetUserProfiles?.firstOrNull()
+                if (cpa != null && targetUser != null) {
+                    cpa.startMainActivity(componentName, targetUser)
+                    return true
+                }
             }
-            startActivity(syncIntent)
-            finish()
-            true
+
+            val um = getSystemService(Context.USER_SERVICE) as UserManager
+            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val currentUser = android.os.Process.myUserHandle()
+            val workUser: UserHandle? = um.userProfiles.firstOrNull { it != currentUser }
+
+            if (workUser != null) {
+                val activities = launcherApps.getActivityList(packageName, workUser)
+                if (activities.isNotEmpty()) {
+                    launcherApps.startMainActivity(activities.first().componentName, workUser, null, null)
+                    return true
+                }
+            }
+            false
         } catch (_: Exception) {
             false
         }
     }
 
+    private fun readClipboardSyncIfPresent() {
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString() ?: return
+            if (text.startsWith(CLIP_MARKER)) {
+                val json = text.removePrefix(CLIP_MARKER)
+                getSharedPreferences("space_cache", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("apps_json", json)
+                    .apply()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun loadMergedAppsList(): List<Map<String, Any>> {
+        readClipboardSyncIfPresent()
+
         val pm = packageManager
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val adminComponent = ComponentName(this, SpaceDeviceAdminReceiver::class.java)
