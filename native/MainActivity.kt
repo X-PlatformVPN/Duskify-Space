@@ -114,7 +114,7 @@ open class MainActivity: FlutterActivity() {
                 dpm.setPermittedInputMethods(adminComponent, null)
                 packageManager.setComponentEnabledSetting(
                     ComponentName(this, MainActivity::class.java),
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP
                 )
                 val systemJunk = listOf(
@@ -307,23 +307,22 @@ open class MainActivity: FlutterActivity() {
             }
             Thread.sleep(120)
 
-            val bridgeComponent = ComponentName(this, SpaceBridgeActivity::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val cpa = getSystemService(CrossProfileApps::class.java)
                 val targetUser = cpa?.targetUserProfiles?.firstOrNull()
                 if (cpa != null && targetUser != null) {
-                    cpa.startMainActivity(bridgeComponent, targetUser)
+                    cpa.startMainActivity(componentName, targetUser)
                     return true
                 }
             }
 
-            val um = getSystemService(Context.USER_SERVICE) as UserManager
+                       val um = getSystemService(Context.USER_SERVICE) as UserManager
             val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
             val currentUser = android.os.Process.myUserHandle()
             val workUser: UserHandle? = um.userProfiles.firstOrNull { it != currentUser }
 
             if (workUser != null) {
-                launcherApps.startMainActivity(bridgeComponent, workUser, null, null)
+                launcherApps.startMainActivity(componentName, workUser, null, null)
                 return true
             }
             false
