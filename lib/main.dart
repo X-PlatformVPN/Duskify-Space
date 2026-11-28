@@ -84,6 +84,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
   String _searchQuery = '';
   String? _pendingMovePkg;
   String? _pendingMoveName;
+  String? _movingAppName;
   List<AppItem> _apps = [];
 
   @override
@@ -138,6 +139,8 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
           final name = _pendingMoveName ?? 'Приложение';
           _pendingMovePkg = null;
           _pendingMoveName = null;
+          _movingAppName = null;
+          _tabIndex = 0;
           _askRemoveOriginal(pkg, name);
         }
       }
@@ -184,16 +187,31 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     }
   }
 
-  Future<void> _moveToSpace(AppItem app) async {
-    _pendingMovePkg = app.packageName;
-    _pendingMoveName = app.name;
-    final ok = await _channel.invokeMethod<bool>('installInSpace', {'packageName': app.packageName}) ?? false;
-    if (ok) {
-      _showSnack('Подтвердите установку ${app.name}');
-    } else {
-      _pendingMovePkg = null;
-      _pendingMoveName = null;
-      _showSnack('Не удалось перенести ${app.name}');
+  Future _moveToSpace(AppItem app) async {
+    setState(() {
+      _pendingMovePkg = app.packageName;
+      _pendingMoveName = app.name;
+      _movingAppName = app.name;
+    });
+    final ok = await _channel.invokeMethod('installInSpace', {'packageName': app.packageName}) ?? false;
+    if (!ok) {
+      if (mounted) {
+        setState(() {
+          _pendingMovePkg = null;
+          _pendingMoveName = null;
+          _movingAppName = null;
+        });
+      }
+      _showSnack('Не удалось запустить установку ${app.name}');
+      return;
+    }
+    for (int i = 0; i < 20; i++) {
+      await Future.delayed(const Duration(milliseconds: 800));
+      if (!mounted || _pendingMovePkg == null) break;
+      await _refreshAll();
+    }
+    if (mounted && _movingAppName != null) {
+      setState(() => _movingAppName = null);
     }
   }
 
@@ -364,15 +382,71 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
               ),
               child: const Text('Без VPN', style: TextStyle(color: Color(0xFF00E676), fontSize: 12, fontWeight: FontWeight.w600)),
               ),
-            IconButton(
-              tooltip: 'Удалить пространство',
-              icon: const Icon(Icons.power_settings_new, color: Colors.white54),
-              onPressed: _confirmWipeSpace,
+                       const SizedBox(width: 10),
+            const Text('Duskify Space', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF00E676).withOpacity(0.15),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Text('Без VPN', style: TextStyle(color: Color(0xFF00E676), fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+            const SizedBox(width: 8),
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: _confirmWipeSpace,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text('Удалить всё', style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.w600)),
+              ),
             ),
           ],
         ),
       ),
-      body: _tabIndex == 0 ? _buildManageList(spaceApps) : _buildCatalogTab(filteredAllApps),
+      body: Stack(
+        children: [
+          _tabIndex == 0 ? _buildManageList(spaceApps) : _buildCatalogTab(filteredAllApps),
+          if (_movingAppName != null)
+            Container(
+              color: Colors.black87,
+              child: Center(
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 32),
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF181624),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(color: Color(0xFF7B61FF)),
+                      const SizedBox(height: 20),
+                      Text(
+                        'Переносим $_movingAppName...',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Подтвердите установку и подождите пару секунд, пока система создаёт изолированную копию.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: Colors.white60),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         backgroundColor: const Color(0xFF181624),
         indicatorColor: const Color(0xFF7B61FF).withOpacity(0.25),
