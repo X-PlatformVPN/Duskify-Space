@@ -60,6 +60,9 @@ jobs:
                           <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
                       </intent-filter>
                   </receiver>
+                  <receiver
+                      android:name=".InstallReceiver"
+                      android:exported="false" />
               </application>"""
           txt = txt.replace("<application", perms + "\n    <application android:crossProfile=\"true\"", 1).replace("</application>", receiver, 1)
           m.write_text(txt)
