@@ -37,12 +37,7 @@ jobs:
 
       - name: Configure Managed Profile Manifest & Release Signing
         run: |
-          cat << 'EOF' > android/app/src/main/res/xml/device_admin.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <device-admin xmlns:android="http://android.com">
-              <uses-policies />
-          </device-admin>
-          EOF
+          echo "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPGRldmljZS1hZG1pbiB4bWxuczphbmRyb2lkPSJodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQiPgogICAgPHVzZXMtcG9saWNpZXMgLz4KPC9kZXZpY2UtYWRtaW4+Cg==" | base64 -d > android/app/src/main/res/xml/device_admin.xml
 
           python3 -c '
           import pathlib
@@ -95,4 +90,3 @@ jobs:
         with:
           name: Duskify-Space
           path: Duskify-Space.apk
-
