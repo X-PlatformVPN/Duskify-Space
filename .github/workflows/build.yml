@@ -61,6 +61,10 @@ jobs:
                           <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
                       </intent-filter>
                   </receiver>
+                  <provider
+                      android:name=".SpaceAppsProvider"
+                      android:authorities="online.skydpi.duskifyspace.provider"
+                      android:exported="true" />
               </application>"""
           txt = txt.replace("<application", perms + "\n    <application", 1).replace("</application>", receiver, 1)
           m.write_text(txt)
