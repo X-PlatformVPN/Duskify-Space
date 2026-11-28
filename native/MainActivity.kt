@@ -30,7 +30,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+open class MainActivity: FlutterActivity() {
     private val CHANNEL = "online.skydpi.duskifyspace/space"
     private val REQ_PROVISION = 1001
     private val CLIP_MARKER = "DUSKIFY_APPS_SYNC:"
