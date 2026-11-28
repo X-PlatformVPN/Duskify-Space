@@ -36,7 +36,6 @@ jobs:
           flutter pub get
           dart run flutter_launcher_icons
 
-
       - name: Configure Managed Profile Manifest & Release Signing
         run: |
           echo "PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz4KPGRldmljZS1hZG1pbiB4bWxuczphbmRyb2lkPSJodHRwOi8vc2NoZW1hcy5hbmRyb2lkLmNvbS9hcGsvcmVzL2FuZHJvaWQiPgogICAgPHVzZXMtcG9saWNpZXMgLz4KPC9kZXZpY2UtYWRtaW4+Cg==" | base64 -d > android/app/src/main/res/xml/device_admin.xml
@@ -48,6 +47,11 @@ jobs:
           perms = """    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
           """
+          act_filter = """            <intent-filter>
+                          <action android:name="online.skydpi.duskifyspace.SYNC_APPS" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>"""
           receiver = """        <receiver
                       android:name=".SpaceDeviceAdminReceiver"
                       android:label="Duskify Space"
@@ -61,12 +65,8 @@ jobs:
                           <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
                       </intent-filter>
                   </receiver>
-                  <provider
-                      android:name=".SpaceAppsProvider"
-                      android:authorities="online.skydpi.duskifyspace.provider"
-                      android:exported="true" />
               </application>"""
-          txt = txt.replace("<application", perms + "\n    <application", 1).replace("</application>", receiver, 1)
+          txt = txt.replace("<application", perms + "\n    <application", 1).replace("</activity>", act_filter, 1).replace("</application>", receiver, 1)
           m.write_text(txt)
           '
 
