@@ -1104,6 +1104,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
             ),
           ),
         ),
+        ),
     );
   }
 
