@@ -1049,6 +1049,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                       ),
                       if (folderApps.isNotEmpty)
                         IconButton(
+                          icon: Icon(
                             anyVisible ? Icons.visibility : Icons.visibility_off,
                             color: anyVisible ? Colors.white70 : Colors.lightBlueAccent,
                           ),
