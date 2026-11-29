@@ -522,74 +522,84 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     }
   }
 
-  void _showAppContextMenu(AppItem app) {
+    void _showAppContextMenu(AppItem app) {
     final currentLoc = _appFolderMap[app.packageName] ?? _desktopKey;
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF181624),
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2))),
-              const SizedBox(height: 14),
-              ListTile(
-                leading: _buildAppIcon(app, size: 42),
-                title: Text(app.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(app.isHidden ? 'Заморожено (скрыто)' : 'Активно на рабочем столе',
-                    style: const TextStyle(fontSize: 12, color: Colors.white54)),
-              ),
-              const Divider(color: Colors.white10),
-              if (currentLoc != _desktopKey)
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.78),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2))),
+                const SizedBox(height: 12),
                 ListTile(
-                  leading: const Icon(Icons.grid_view_rounded, color: Colors.white70),
-                  title: const Text('Вынести на рабочий стол'),
-                  onTap: () async {
+                  leading: _buildAppIcon(app, size: 42),
+                  title: Text(app.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(app.isHidden ? 'Заморожено (скрыто)' : 'Активно на рабочем столе',
+                      style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                ),
+                const Divider(color: Colors.white10),
+                ListTile(
+                  dense: true,
+                  leading: Icon(app.isHidden ? Icons.visibility : Icons.visibility_off, color: Colors.lightBlueAccent),
+                  title: Text(app.isHidden ? 'Показать и разморозить' : 'Заморозить и скрыть'),
+                  onTap: () {
                     Navigator.pop(ctx);
-                    setState(() => _appFolderMap[app.packageName] = _desktopKey);
-                    await _saveFoldersState();
+                    _toggleFreeze(app);
                   },
                 ),
-              ListTile(
-                leading: const Icon(Icons.create_new_folder_outlined, color: Color(0xFF7B61FF)),
-                title: const Text('В новую папку...'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await _showCreateFolderDialog(initialApp: app);
-                },
-              ),
-              ..._folders.where((f) => f.id != currentLoc).map((f) => ListTile(
-                    leading: Icon(Icons.folder, color: Color(f.colorValue)),
-                    title: Text('В папку «${f.name}»'),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                  title: const Text('Удалить из пространства', style: TextStyle(color: Colors.redAccent)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _removeFromSpace(app);
+                  },
+                ),
+                const Divider(color: Colors.white10),
+                if (currentLoc != _desktopKey)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.grid_view_rounded, color: Colors.white70),
+                    title: const Text('Вынести на рабочий стол'),
                     onTap: () async {
                       Navigator.pop(ctx);
-                      setState(() {
-                        _appFolderMap[app.packageName] = f.id;
-                        _openedFolderId = f.id;
-                      });
+                      setState(() => _appFolderMap[app.packageName] = _desktopKey);
                       await _saveFoldersState();
                     },
-                  )),
-              ListTile(
-                leading: Icon(app.isHidden ? Icons.visibility : Icons.visibility_off, color: Colors.lightBlueAccent),
-                title: Text(app.isHidden ? 'Показать и разморозить' : 'Заморозить и скрыть'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _toggleFreeze(app);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                title: const Text('Удалить из пространства', style: TextStyle(color: Colors.redAccent)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _removeFromSpace(app);
-                },
-              ),
-            ],
+                  ),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.create_new_folder_outlined, color: Color(0xFF7B61FF)),
+                  title: const Text('В новую папку...'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _showCreateFolderDialog(initialApp: app);
+                  },
+                ),
+                ..._folders.where((f) => f.id != currentLoc).map((f) => ListTile(
+                      dense: true,
+                      leading: Icon(Icons.folder, color: Color(f.colorValue)),
+                      title: Text('В папку «${f.name}»'),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        setState(() {
+                          _appFolderMap[app.packageName] = f.id;
+                          _openedFolderId = f.id;
+                        });
+                        await _saveFoldersState();
+                      },
+                    )),
+              ],
+            ),
           ),
         ),
       ),
