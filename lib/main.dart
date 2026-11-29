@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,7 +22,7 @@ class DuskifySpaceApp extends StatelessWidget {
       title: 'Duskify Space',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF0E0D15),
+        scaffoldBackgroundColor: const Color(0xFF0B0A12),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFF7B61FF),
           secondary: Color(0xFF00E676),
@@ -54,9 +55,9 @@ class SpaceFolder {
       };
 
   factory SpaceFolder.fromJson(Map<String, dynamic> map) => SpaceFolder(
-        id: map['id']?.toString() ?? 'default',
-        name: map['name']?.toString() ?? 'Основное',
-        category: map['category']?.toString() ?? 'Общее',
+        id: map['id']?.toString() ?? 'folder_${DateTime.now().millisecondsSinceEpoch}',
+        name: map['name']?.toString() ?? 'Папка',
+        category: map['category']?.toString() ?? '',
         colorValue: (map['colorValue'] as num?)?.toInt() ?? 0xFF7B61FF,
       );
 }
@@ -103,11 +104,12 @@ class SpaceHomeScreen extends StatefulWidget {
 
 class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingObserver {
   static const _channel = MethodChannel('online.skydpi.duskifyspace/space');
+  static const String _desktopKey = '__desktop__';
 
   bool _loading = true;
   bool _isInsideSpace = false;
   bool _hasWorkProfile = false;
-  int _tabIndex = 0;
+  bool _showTransferSheet = false;
   String _searchQuery = '';
   String? _pendingMovePkg;
   String? _pendingMoveName;
@@ -116,9 +118,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
   String? _openedFolderId;
 
   List<AppItem> _apps = [];
-  List<SpaceFolder> _folders = [
-    SpaceFolder(id: 'default', name: 'Основное', category: 'Общее', colorValue: 0xFF7B61FF),
-  ];
+  List<SpaceFolder> _folders = [];
   Map<String, String> _appFolderMap = {};
 
   @override
@@ -153,13 +153,15 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
         final fList = (decoded['folders'] as List<dynamic>?)
                 ?.map((e) => SpaceFolder.fromJson(e as Map<String, dynamic>))
+                .where((f) => !(f.id == 'default' && f.name == 'Основное'))
                 .toList() ??
             [];
         final mapRaw = (decoded['appMap'] as Map<String, dynamic>?) ?? {};
-        if (fList.isNotEmpty) {
-          _folders = fList;
-        }
-        _appFolderMap = mapRaw.map((k, v) => MapEntry(k, v.toString()));
+        _folders = fList;
+        _appFolderMap = mapRaw.map((k, v) {
+          final val = v.toString();
+          return MapEntry(k, val == 'default' ? _desktopKey : val);
+        });
       }
     } catch (_) {}
   }
@@ -173,6 +175,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       await _channel.invokeMethod('saveFoldersData', {'json': payload});
     } catch (_) {}
   }
+
   Future<void> _refreshAll() async {
     try {
       final status = await _channel.invokeMapMethod<String, dynamic>('getStatus');
@@ -203,7 +206,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
         if (_pendingMovePkg != null && loadedApps.any((a) => a.packageName == _pendingMovePkg && a.installedInSpace)) {
           final pkg = _pendingMovePkg!;
           final name = _pendingMoveName ?? 'Приложение';
-          final targetFolder = _pendingTargetFolderId ?? _folders.first.id;
+          final targetFolder = _pendingTargetFolderId ?? _desktopKey;
           _pendingMovePkg = null;
           _pendingMoveName = null;
           _pendingTargetFolderId = null;
@@ -211,8 +214,8 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
           _appFolderMap[pkg] = targetFolder;
           await _saveFoldersState();
           setState(() {
-            _tabIndex = 0;
-            _openedFolderId = targetFolder;
+            _showTransferSheet = false;
+            _openedFolderId = targetFolder == _desktopKey ? null : targetFolder;
           });
           _askRemoveOriginal(pkg, name);
         }
@@ -221,14 +224,14 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       if (mounted) setState(() => _loading = false);
     }
   }
-
   Future<void> _askRemoveOriginal(String pkg, String name) async {
     final remove = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF181624),
-        title: Text('$name перенесено'),
-        content: Text('Удалить оригинал «$name» с основного рабочего стола, чтобы остался только изолированный вариант?'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('$name добавлено'),
+        content: Text('Удалить оригинал «$name» с основного экрана телефона, чтобы остался только изолированный вариант?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Оставить оба')),
           ElevatedButton(
@@ -261,34 +264,51 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
   }
 
   Future<void> _startMoveFlow(AppItem app) async {
-    String selectedFolderId = _openedFolderId ?? _folders.first.id;
+    if (_folders.isEmpty) {
+      _pendingTargetFolderId = _openedFolderId ?? _desktopKey;
+      await _moveToSpace(app);
+      return;
+    }
+
+    String selectedTarget = _openedFolderId ?? _desktopKey;
     final chosenId = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => AlertDialog(
           backgroundColor: const Color(0xFF181624),
-          title: Text('Куда перенести ${app.name}?'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Куда добавить ${app.name}?'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
-            children: _folders.map((folder) {
-              return RadioListTile<String>(
-                value: folder.id,
-                groupValue: selectedFolderId,
-                activeColor: Color(folder.colorValue),
-                title: Text(folder.name),
-                subtitle: Text(folder.category, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            children: [
+              RadioListTile<String>(
+                value: _desktopKey,
+                groupValue: selectedTarget,
+                activeColor: const Color(0xFF7B61FF),
+                title: const Text('На рабочий стол'),
                 onChanged: (val) {
-                  if (val != null) setModalState(() => selectedFolderId = val);
+                  if (val != null) setModalState(() => selectedTarget = val);
                 },
-              );
-            }).toList(),
+              ),
+              ..._folders.map((folder) {
+                return RadioListTile<String>(
+                  value: folder.id,
+                  groupValue: selectedTarget,
+                  activeColor: Color(folder.colorValue),
+                  title: Text(folder.name),
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedTarget = val);
+                  },
+                );
+              }),
+            ],
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF7B61FF), foregroundColor: Colors.white),
-              onPressed: () => Navigator.pop(ctx, selectedFolderId),
-              child: const Text('Перенести'),
+              onPressed: () => Navigator.pop(ctx, selectedTarget),
+              child: const Text('Добавить'),
             ),
           ],
         ),
@@ -351,7 +371,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
         }) ??
         false;
     if (ok) {
-      _showSnack(nextHidden ? '${app.name} скрыто из папки Work' : '${app.name} снова видно в папке Work');
+      _showSnack(nextHidden ? '${app.name} заморожено и скрыто' : '${app.name} снова активно');
       await _refreshAll();
     }
   }
@@ -360,11 +380,11 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     for (final app in folderApps) {
       await _channel.invokeMethod('setAppHidden', {'packageName': app.packageName, 'hidden': hideAll});
     }
-    _showSnack(hideAll ? 'Папка «${folder.name}» скрыта' : 'Папка «${folder.name}» показана');
+    _showSnack(hideAll ? 'Папка «${folder.name}» заморожена' : 'Папка «${folder.name}» разморожена');
     await _refreshAll();
   }
 
-  Future<void> _showCreateFolderDialog() async {
+  Future<SpaceFolder?> _showCreateFolderDialog({AppItem? initialApp}) async {
     final nameCtrl = TextEditingController();
     int selectedColor = 0xFF7B61FF;
     final colors = [0xFF7B61FF, 0xFF00E676, 0xFF29B6F6, 0xFFFF7043, 0xFFEC407A, 0xFFFFCA28];
@@ -374,6 +394,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) => AlertDialog(
           backgroundColor: const Color(0xFF181624),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: const Text('Новая папка'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -383,7 +404,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                 controller: nameCtrl,
                 autofocus: true,
                 decoration: InputDecoration(
-                  hintText: 'Например: Банки, Работа, Личное',
+                  hintText: 'Название папки',
                   filled: true,
                   fillColor: const Color(0xFF0E0D15),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
@@ -428,45 +449,158 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       );
       setState(() {
         _folders.add(newFolder);
+        if (initialApp != null) {
+          _appFolderMap[initialApp.packageName] = newFolder.id;
+        }
         _openedFolderId = newFolder.id;
       });
       await _saveFoldersState();
+      return newFolder;
     }
+    return null;
   }
 
-  Future<void> _moveAppToAnotherFolder(AppItem app) async {
-    final chosenId = await showDialog<String>(
+  Future<void> _renameFolder(SpaceFolder folder) async {
+    final ctrl = TextEditingController(text: folder.name);
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF181624),
-        title: Text('Переместить ${app.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: _folders.map((f) {
-            return ListTile(
-              leading: Icon(Icons.folder, color: Color(f.colorValue)),
-              title: Text(f.name),
-              subtitle: Text(f.category, style: const TextStyle(fontSize: 12, color: Colors.white54)),
-              onTap: () => Navigator.pop(ctx, f.id),
-            );
-          }).toList(),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Переименовать папку'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: const Color(0xFF0E0D15),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+          ),
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Color(folder.colorValue), foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Сохранить'),
+          ),
+        ],
       ),
     );
-    if (chosenId != null) {
-      setState(() {
-        _appFolderMap[app.packageName] = chosenId;
-      });
+    if (ok == true && ctrl.text.trim().isNotEmpty) {
+      setState(() => folder.name = ctrl.text.trim());
       await _saveFoldersState();
-      _showSnack('${app.name} перемещено');
     }
   }
 
+    Future<void> _deleteFolder(SpaceFolder folder, List<AppItem> folderApps) async {
+    final del = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF181624),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Удалить папку «${folder.name}»?'),
+        content: const Text('Приложения из этой папки вернутся на рабочий стол.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить', style: TextStyle(color: Colors.redAccent)),
+          ),
+        ],
+      ),
+    );
+    if (del == true) {
+      setState(() {
+        for (final a in folderApps) {
+          _appFolderMap[a.packageName] = _desktopKey;
+        }
+        _folders.removeWhere((f) => f.id == folder.id);
+        if (_openedFolderId == folder.id) _openedFolderId = null;
+      });
+      await _saveFoldersState();
+    }
+  }
+
+  void _showAppContextMenu(AppItem app) {
+    final currentLoc = _appFolderMap[app.packageName] ?? _desktopKey;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF181624),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2))),
+              const SizedBox(height: 14),
+              ListTile(
+                leading: _buildAppIcon(app, size: 42),
+                title: Text(app.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(app.isHidden ? 'Заморожено (скрыто)' : 'Активно на рабочем столе',
+                    style: const TextStyle(fontSize: 12, color: Colors.white54)),
+              ),
+              const Divider(color: Colors.white10),
+              if (currentLoc != _desktopKey)
+                ListTile(
+                  leading: const Icon(Icons.grid_view_rounded, color: Colors.white70),
+                  title: const Text('Вынести на рабочий стол'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    setState(() => _appFolderMap[app.packageName] = _desktopKey);
+                    await _saveFoldersState();
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.create_new_folder_outlined, color: Color(0xFF7B61FF)),
+                title: const Text('В новую папку...'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _showCreateFolderDialog(initialApp: app);
+                },
+              ),
+              ..._folders.where((f) => f.id != currentLoc).map((f) => ListTile(
+                    leading: Icon(Icons.folder, color: Color(f.colorValue)),
+                    title: Text('В папку «${f.name}»'),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      setState(() {
+                        _appFolderMap[app.packageName] = f.id;
+                        _openedFolderId = f.id;
+                      });
+                      await _saveFoldersState();
+                    },
+                  )),
+              ListTile(
+                leading: Icon(app.isHidden ? Icons.visibility : Icons.visibility_off, color: Colors.lightBlueAccent),
+                title: Text(app.isHidden ? 'Показать и разморозить' : 'Заморозить и скрыть'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _toggleFreeze(app);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                title: const Text('Удалить из пространства', style: TextStyle(color: Colors.redAccent)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _removeFromSpace(app);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
   Future<void> _confirmWipeSpace() async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF181624),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Удалить пространство?'),
         content: const Text(
           'Папка Work и все копии приложений внутри неё будут удалены. После этого вы сможете удалить само приложение Duskify Space.',
@@ -503,6 +637,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
       child: Image.asset('assets/icon.png', width: size, height: size, fit: BoxFit.cover),
     );
   }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -524,7 +659,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                 const Text('Duskify Space', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 12),
                 const Text(
-                  'Изолированное пространство с папками по категориям для приложений без VPN.',
+                  'Изолированный рабочий стол для ваших приложений с папками, заморозкой и отдельной сетью.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 15, color: Colors.white70, height: 1.4),
                 ),
@@ -562,7 +697,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                 const Text('Пространство готово', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 12),
                 const Text(
-                  'Ваше изолированное пространство активно. Нажмите ниже, чтобы открыть папки.',
+                  'Ваше изолированное пространство активно. Нажмите ниже, чтобы открыть рабочий стол.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 15, color: Colors.white70, height: 1.4),
                 ),
@@ -577,7 +712,7 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     ),
                     onPressed: _openSpaceApp,
-                    child: const Text('Открыть папки', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    child: const Text('Открыть рабочий стол', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                   ),
                 ),
               ],
@@ -588,6 +723,14 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     }
 
     final spaceApps = _apps.where((a) => a.installedInSpace).toList();
+    for (final app in spaceApps) {
+      final mapped = _appFolderMap[app.packageName];
+      if (mapped == null || (mapped != _desktopKey && !_folders.any((f) => f.id == mapped))) {
+        _appFolderMap[app.packageName] = _desktopKey;
+      }
+    }
+
+    final desktopApps = spaceApps.where((a) => (_appFolderMap[a.packageName] ?? _desktopKey) == _desktopKey).toList();
     final filteredAllApps = _apps.where((a) {
       if (_searchQuery.isEmpty) return true;
       return a.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
@@ -595,389 +738,468 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     }).toList();
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0E0D15),
-        elevation: 0,
-        title: Row(
-          children: [
-            _buildBrandLogo(size: 28, radius: 8),
-            const SizedBox(width: 10),
-            const Expanded(
-              child: Text('Duskify Space', overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF00E676).withOpacity(0.15),
-                borderRadius: BorderRadius.circular(10),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF141126), Color(0xFF0B0A12), Color(0xFF0E121D)],
+          ),
+        ),
+        child: SafeArea(
+          child: Stack(
+            children: [
+              Column(
+                children: [
+                  _buildTopStatusBar(),
+                  Expanded(
+                    child: _showTransferSheet
+                        ? _buildCatalogView(filteredAllApps)
+                        : _buildLauncherDesktop(spaceApps, desktopApps),
+                  ),
+                  if (!_showTransferSheet) _buildBottomDock(spaceApps),
+                ],
               ),
-              child: const Text('Без VPN', style: TextStyle(color: Color(0xFF00E676), fontSize: 11, fontWeight: FontWeight.w600)),
-            ),
-            const SizedBox(width: 6),
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: _confirmWipeSpace,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.redAccent.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(10),
+              if (_openedFolderId != null && !_showTransferSheet) _buildFolderPopupOverlay(spaceApps),
+              if (_movingAppName != null)
+                Container(
+                  color: Colors.black87,
+                  child: Center(
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 32),
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF181624),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CircularProgressIndicator(color: Color(0xFF7B61FF)),
+                          const SizedBox(height: 20),
+                          Text(
+                            'Переносим $_movingAppName...',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Подтвердите установку и подождите пару секунд, пока система создаёт изолированную копию.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 13, color: Colors.white60),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-                child: const Text('Удалить всё', style: TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.w600)),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-      body: Stack(
+    );
+  }
+  Widget _buildTopStatusBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Row(
         children: [
-          _tabIndex == 0 ? _buildFoldersView(spaceApps) : _buildCatalogTab(filteredAllApps),
-          if (_movingAppName != null)
-            Container(
-              color: Colors.black87,
-              child: Center(
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 32),
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF181624),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white12),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const CircularProgressIndicator(color: Color(0xFF7B61FF)),
-                      const SizedBox(height: 20),
-                      Text(
-                        'Переносим $_movingAppName...',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Подтвердите установку и подождите пару секунд, пока система создаёт изолированную копию.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: Colors.white60),
-                      ),
-                    ],
-                  ),
+          _buildBrandLogo(size: 26, radius: 7),
+          const SizedBox(width: 8),
+          const Text('Duskify Space', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.2)),
+          const Spacer(),
+          if (!_showTransferSheet)
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _showCreateFolderDialog(),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF7B61FF).withOpacity(0.18),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF7B61FF).withOpacity(0.35)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.create_new_folder_outlined, size: 15, color: Color(0xFFB39DFF)),
+                    SizedBox(width: 5),
+                    Text('+ Папка', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFD6C9FF))),
+                  ],
                 ),
               ),
             ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF181624),
-        indicatorColor: const Color(0xFF7B61FF).withOpacity(0.25),
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder, color: Color(0xFF7B61FF)),
-            label: 'Мои папки',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.drive_file_move_outline),
-            selectedIcon: Icon(Icons.drive_file_move, color: Color(0xFF7B61FF)),
-            label: 'Перенести',
+          const SizedBox(width: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _confirmWipeSpace,
+            child: Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Colors.redAccent.withOpacity(0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.delete_forever_outlined, size: 18, color: Colors.redAccent),
+            ),
           ),
         ],
       ),
     );
   }
-  Widget _buildFoldersView(List<AppItem> spaceApps) {
-    final defaultId = _folders.first.id;
-    for (final app in spaceApps) {
-      _appFolderMap.putIfAbsent(app.packageName, () => defaultId);
-    }
 
-    if (_openedFolderId != null) {
-      final folder = _folders.firstWhere((f) => f.id == _openedFolderId, orElse: () => _folders.first);
-      final folderApps = spaceApps.where((a) => (_appFolderMap[a.packageName] ?? defaultId) == folder.id).toList();
-      final anyVisible = folderApps.any((a) => !a.isHidden);
-
-      return Column(
-        children: [
-          Container(
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF181624),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Color(folder.colorValue).withOpacity(0.4)),
-            ),
-            child: Row(
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.arrow_back_ios_new, size: 18),
-                  onPressed: () => setState(() => _openedFolderId = null),
-                ),
-                Icon(Icons.folder, color: Color(folder.colorValue), size: 26),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(folder.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      Text(folder.category, style: TextStyle(fontSize: 12, color: Color(folder.colorValue))),
-                    ],
-                  ),
-                ),
-                if (folderApps.isNotEmpty)
-                  IconButton(
-                    tooltip: anyVisible ? 'Скрыть всю папку' : 'Показать всю папку',
-                    icon: Icon(
-                      anyVisible ? Icons.visibility : Icons.visibility_off,
-                      color: anyVisible ? Colors.white70 : Colors.lightBlueAccent,
-                    ),
-                    onPressed: () => _toggleFolderVisibility(folder, folderApps, anyVisible),
-                  ),
-                IconButton(
-                  tooltip: 'Добавить сюда',
-                  icon: const Icon(Icons.add_circle_outline, color: Color(0xFF7B61FF)),
-                  onPressed: () => setState(() => _tabIndex = 1),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: folderApps.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.folder_open, size: 56, color: Color(folder.colorValue).withOpacity(0.5)),
-                        const SizedBox(height: 12),
-                        const Text('В этой папке пока пусто', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 16),
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(backgroundColor: Color(folder.colorValue), foregroundColor: Colors.white),
-                          onPressed: () => setState(() => _tabIndex = 1),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Перенести сюда'),
-                        ),
-                      ],
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    itemCount: folderApps.length,
-                    itemBuilder: (context, idx) {
-                      final app = folderApps[idx];
-                      return Card(
-                        color: const Color(0xFF181624),
-                        margin: const EdgeInsets.only(bottom: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                        child: ListTile(
-                          onTap: () => _launchApp(app),
-                          leading: Opacity(opacity: app.isHidden ? 0.45 : 1.0, child: _buildAppIcon(app, size: 44)),
-                          title: Text(app.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(
-                            app.isHidden ? 'Скрыто' : 'Нажмите, чтобы открыть',
-                            style: TextStyle(fontSize: 12, color: app.isHidden ? Colors.lightBlueAccent : Colors.white54),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'В другую папку',
-                                icon: const Icon(Icons.drive_file_move_outline, size: 20, color: Colors.white70),
-                                onPressed: () => _moveAppToAnotherFolder(app),
-                              ),
-                              IconButton(
-                                tooltip: app.isHidden ? 'Показать' : 'Скрыть',
-                                icon: Icon(
-                                  app.isHidden ? Icons.visibility_off : Icons.visibility,
-                                  size: 20,
-                                  color: app.isHidden ? Colors.lightBlueAccent : Colors.white70,
-                                ),
-                                onPressed: () => _toggleFreeze(app),
-                              ),
-                              IconButton(
-                                tooltip: 'Удалить',
-                                icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
-                                onPressed: () => _removeFromSpace(app),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      );
-    }
-
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Row(
+  Widget _buildLauncherDesktop(List<AppItem> allSpaceApps, List<AppItem> desktopApps) {
+    if (allSpaceApps.isEmpty && _folders.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Text('Папки и категории', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              const Spacer(),
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF7B61FF).withOpacity(0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.apps_rounded, size: 48, color: Color(0xFF7B61FF)),
+              ),
+              const SizedBox(height: 18),
+              const Text('Рабочий стол пуст', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              const Text(
+                'Добавьте нужные приложения с телефона или создайте папки для порядка.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: Colors.white60),
+              ),
+              const SizedBox(height: 22),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF7B61FF),
                   foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                onPressed: _showCreateFolderDialog,
-                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                label: const Text('Создать папку'),
+                onPressed: () => setState(() => _showTransferSheet = true),
+                icon: const Icon(Icons.add),
+                label: const Text('Добавить приложения'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final totalItems = _folders.length + desktopApps.length;
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 4,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 18,
+        childAspectRatio: 0.78,
+      ),
+      itemCount: totalItems,
+      itemBuilder: (context, idx) {
+        if (idx < _folders.length) {
+          final folder = _folders[idx];
+          final folderApps = allSpaceApps.where((a) => _appFolderMap[a.packageName] == folder.id).toList();
+          return _buildDesktopFolderTile(folder, folderApps);
+        }
+        final app = desktopApps[idx - _folders.length];
+        return _buildDesktopAppTile(app);
+      },
+    );
+  }
+
+  Widget _buildDesktopFolderTile(SpaceFolder folder, List<AppItem> folderApps) {
+    final previewApps = folderApps.take(4).toList();
+    return GestureDetector(
+      onTap: () => setState(() => _openedFolderId = folder.id),
+      onLongPress: () => _deleteFolder(folder, folderApps),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 62,
+            height: 62,
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(
+              color: Color(folder.colorValue).withOpacity(0.18),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Color(folder.colorValue).withOpacity(0.45), width: 1.2),
+            ),
+            child: previewApps.isEmpty
+                ? Icon(Icons.folder_outlined, color: Color(folder.colorValue), size: 28)
+                : GridView.count(
+                    crossAxisCount: 2,
+                    crossAxisSpacing: 4,
+                    mainAxisSpacing: 4,
+                    physics: const NeverScrollableScrollPhysics(),
+                    children: previewApps.map((a) {
+                      return Opacity(
+                        opacity: a.isHidden ? 0.45 : 1.0,
+                        child: _buildAppIcon(a, size: 20, radius: 6),
+                      );
+                    }).toList(),
+                  ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            folder.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.white),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopAppTile(AppItem app) {
+    return GestureDetector(
+      onTap: () => _launchApp(app),
+      onLongPress: () => _showAppContextMenu(app),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Opacity(
+                opacity: app.isHidden ? 0.45 : 1.0,
+                child: _buildAppIcon(app, size: 60, radius: 17),
+              ),
+              if (app.isHidden)
+                Positioned(
+                  right: -3,
+                  bottom: -3,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: const BoxDecoration(color: Color(0xFF1E293B), shape: BoxShape.circle),
+                    child: const Icon(Icons.ac_unit, size: 12, color: Colors.lightBlueAccent),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            app.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: app.isHidden ? Colors.white54 : Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFolderPopupOverlay(List<AppItem> spaceApps) {
+    final folder = _folders.firstWhere((f) => f.id == _openedFolderId, orElse: () => _folders.first);
+    final folderApps = spaceApps.where((a) => _appFolderMap[a.packageName] == folder.id).toList();
+    final anyVisible = folderApps.any((a) => !a.isHidden);
+
+    return GestureDetector(
+      onTap: () => setState(() => _openedFolderId = null),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          color: Colors.black.withOpacity(0.55),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: GestureDetector(
+            onTap: () {},
+            child: Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 430),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF181624).withOpacity(0.95),
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: Color(folder.colorValue).withOpacity(0.5), width: 1.3),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () => _renameFolder(folder),
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  folder.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              const Icon(Icons.edit_outlined, size: 16, color: Colors.white54),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (folderApps.isNotEmpty)
+                        IconButton(
+                            anyVisible ? Icons.visibility : Icons.visibility_off,
+                            color: anyVisible ? Colors.white70 : Colors.lightBlueAccent,
+                          ),
+                          onPressed: () => _toggleFolderVisibility(folder, folderApps, anyVisible),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline, color: Color(0xFF7B61FF)),
+                        onPressed: () => setState(() => _showTransferSheet = true),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                        onPressed: () => _deleteFolder(folder, folderApps),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  if (folderApps.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Column(
+                        children: [
+                          Text('Папка пуста', style: TextStyle(color: Colors.white.withOpacity(0.6), fontSize: 15)),
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Color(folder.colorValue),
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => setState(() => _showTransferSheet = true),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Добавить приложения'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: GridView.builder(
+                        shrinkWrap: true,
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 16,
+                          childAspectRatio: 0.82,
+                        ),
+                        itemCount: folderApps.length,
+                        itemBuilder: (context, idx) => _buildDesktopAppTile(folderApps[idx]),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomDock(List<AppItem> spaceApps) {
+    final dockApps = spaceApps.take(3).toList();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B1829).withOpacity(0.88),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          ...dockApps.map((app) => GestureDetector(
+                onTap: () => _launchApp(app),
+                onLongPress: () => _showAppContextMenu(app),
+                child: Opacity(
+                  opacity: app.isHidden ? 0.5 : 1.0,
+                  child: _buildAppIcon(app, size: 50, radius: 15),
+                ),
+              )),
+          GestureDetector(
+            onTap: () => setState(() => _showTransferSheet = true),
+            child: Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: const Color(0xFF7B61FF),
+                borderRadius: BorderRadius.circular(15),
+              ),
+              child: const Icon(Icons.add_rounded, color: Colors.white, size: 28),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCatalogView(List<AppItem> apps) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+          child: Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new, size: 20),
+                onPressed: () => setState(() {
+                  _showTransferSheet = false;
+                  _searchQuery = '';
+                }),
+              ),
+              Expanded(
+                child: TextField(
+                  decoration: InputDecoration(
+                    hintText: 'Поиск приложения для добавления...',
+                    prefixIcon: const Icon(Icons.search),
+                    filled: true,
+                    fillColor: const Color(0xFF181624),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                  ),
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                ),
               ),
             ],
           ),
         ),
         Expanded(
-          child: GridView.builder(
-            padding: const EdgeInsets.all(16),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-              childAspectRatio: 1.05,
-            ),
-            itemCount: _folders.length,
-            itemBuilder: (context, idx) {
-              final folder = _folders[idx];
-              final folderApps = spaceApps.where((a) => (_appFolderMap[a.packageName] ?? defaultId) == folder.id).toList();
-              return InkWell(
-                borderRadius: BorderRadius.circular(18),
-                onTap: () => setState(() => _openedFolderId = folder.id),
-                onLongPress: folder.id == 'default'
-                    ? null
-                    : () async {
-                        final del = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                            backgroundColor: const Color(0xFF181624),
-                            title: Text('Удалить папку «${folder.name}»?'),
-                            content: const Text('Приложения из неё переместятся в папку «Основное».'),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-                              TextButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Удалить', style: TextStyle(color: Colors.redAccent)),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (del == true) {
-                          setState(() {
-                            for (final a in folderApps) {
-                              _appFolderMap[a.packageName] = 'default';
-                            }
-                            _folders.removeWhere((f) => f.id == folder.id);
-                          });
-                          await _saveFoldersState();
-                        }
-                      },
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF181624),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: Color(folder.colorValue).withOpacity(0.35)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: Color(folder.colorValue).withOpacity(0.18),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(Icons.folder, color: Color(folder.colorValue), size: 24),
-                          ),
-                          const Spacer(),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: Color(folder.colorValue).withOpacity(0.15),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              folder.category,
-                              style: TextStyle(fontSize: 10, color: Color(folder.colorValue), fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const Spacer(),
-                      Text(
-                        folder.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Приложений: ${folderApps.length}',
-                        style: const TextStyle(fontSize: 12, color: Colors.white54),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCatalogTab(List<AppItem> apps) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: TextField(
-            decoration: InputDecoration(
-              hintText: 'Поиск приложения для переноса...',
-              prefixIcon: const Icon(Icons.search),
-              filled: true,
-              fillColor: const Color(0xFF181624),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-            ),
-            onChanged: (val) => setState(() => _searchQuery = val),
-          ),
-        ),
-        Expanded(
           child: ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             itemCount: apps.length,
             itemBuilder: (context, index) {
               final app = apps[index];
-              Widget trailingWidget;
-              if (app.installedInSpace) {
-                trailingWidget = const Icon(Icons.check_circle, color: Color(0xFF00E676));
-              } else {
-                trailingWidget = ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF7B61FF),
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                  onPressed: () => _startMoveFlow(app),
-                  child: const Text('Перенести'),
-                );
-              }
               return Card(
                 color: const Color(0xFF181624),
                 margin: const EdgeInsets.only(bottom: 8),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 child: ListTile(
-                  leading: _buildAppIcon(app, size: 44),
+                  leading: _buildAppIcon(app, size: 44, radius: 13),
                   title: Text(app.name, style: const TextStyle(fontWeight: FontWeight.w500)),
                   subtitle: Text(app.packageName, style: const TextStyle(fontSize: 11, color: Colors.white38)),
-                  trailing: trailingWidget,
+                  trailing: app.installedInSpace
+                      ? const Icon(Icons.check_circle, color: Color(0xFF00E676))
+                      : ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF7B61FF),
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () => _startMoveFlow(app),
+                          child: const Text('Добавить'),
+                        ),
                 ),
               );
             },
@@ -987,18 +1209,19 @@ class _SpaceHomeScreenState extends State<SpaceHomeScreen> with WidgetsBindingOb
     );
   }
 
-  Widget _buildAppIcon(AppItem app, {double size = 44}) {
+  Widget _buildAppIcon(AppItem app, {double size = 44, double radius = 14}) {
     if (app.iconBytes != null) {
       return ClipRRect(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(radius),
         child: Image.memory(app.iconBytes!, width: size, height: size, fit: BoxFit.cover),
       );
     }
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(14)),
-      child: const Icon(Icons.android, color: Colors.white54),
+      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(radius)),
+      child: Icon(Icons.android, color: Colors.white54, size: size * 0.55),
     );
   }
 }
+
